@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -12,10 +13,14 @@ import subprocess
 import time
 from urllib.parse import urlsplit
 
+from text import clean, has_control
+
 EQS = ("flat", "voice", "night", "bass")
 CANCELLED = "Tuning stopped."
 _DEVICE = re.compile(r"^[A-Za-z0-9_.:/=+-]+$")
 _HOSTNAME = re.compile(r"^[a-z0-9_.-]+$")
+# Names that only mean something on the network you are on.
+_LOCAL_NAMES = (".local", ".localdomain", ".lan", ".internal", ".home.arpa")
 _HELP = re.compile(r"^\s*'([^']+)'\s+\((.*)\)\s*$")
 
 
@@ -26,7 +31,7 @@ def safe_url(url, allow_private=False):
     url = url.strip()
     if not url or len(url) > 500:
         return ""
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+    if has_control(url):
         return ""
     try:
         parts = urlsplit(url)
@@ -56,6 +61,8 @@ def safe_url(url, allow_private=False):
             address = ipaddress.IPv4Address(socket.inet_aton(name))
         except OSError:
             address = None
+        if address is None and not allow_private and ("." not in name or name.endswith(_LOCAL_NAMES)):
+            return ""
     if address is not None and address.version == 6 and address.ipv4_mapped:
         address = address.ipv4_mapped
     if address is not None:
@@ -65,7 +72,7 @@ def safe_url(url, allow_private=False):
             or address.is_multicast
             or address.is_reserved
             or address.is_unspecified
-            or (address.is_private and not allow_private)
+            or (not address.is_global and not allow_private)
         ):
             return ""
     return url
@@ -119,7 +126,7 @@ _CODECS = {"mp3", "aac", "opus", "flac", "vorbis", "ogg", "mpeg", "mp2"}
 def _clean_tag(value):
     if not isinstance(value, str):
         return ""
-    text = " ".join(value.replace("\x00", " ").split())
+    text = " ".join(clean(value).split())
     if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
         text = text[1:-1].strip()
     text = text.strip(" -–—|")
@@ -237,9 +244,12 @@ class Player:
             self.balance = max(-1.0, min(1.0, float(route.get("balance") or 0)))
         except (TypeError, ValueError):
             self.balance = 0.0
+        if not math.isfinite(self.balance):
+            self.balance = 0.0
         self.eq = route.get("eq") if route.get("eq") in EQS else "flat"
         self.sock = _runtime_socket()
         self.proc = None
+        self._lifeline = None
         self.url = ""
         self._request = 0
         self._play_gen = 0
@@ -289,6 +299,7 @@ class Player:
         if not self.available():
             return "mpv is not installed. The installer adds it on Arch and Debian."
         self.allow_private = bool(allow_private)
+        self.paused = False
         urls = [checked]
         if checked.startswith("http://"):
             upgraded = safe_url("https://" + checked[len("http://") :], allow_private=allow_private)
@@ -303,7 +314,6 @@ class Player:
             wait = self.UPGRADE_WAIT if position < len(urls) - 1 else self.PLAY_WAIT
             if self._ready(wait, gen):
                 self.url = candidate
-                self.paused = False
                 return None
         self.stop()
         self.url = ""
@@ -329,6 +339,7 @@ class Player:
             "--ytdl=no",
             "--load-unsafe-playlists=no",
             "--network-timeout=12",
+            "--tls-verify=yes",
             "--demuxer-lavf-o-append=protocol_whitelist=http,https,tcp,tls,crypto,hls",
             f"--volume={0 if self.muted else self.volume}",
             f"--input-ipc-server={self.sock}",
@@ -338,12 +349,24 @@ class Player:
         filt = _filter(self.balance, self.eq)
         if filt:
             command.append(f"--af={filt}")
-        command.extend(["--", url])
-        self.proc = subprocess.Popen(
-            command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        # mpv quits when this connection closes, which the kernel does however
+        # Vela ends. Without it a killed Vela leaves the radio playing.
+        ours, theirs = socket.socketpair()
+        try:
+            ours.sendall(b'{"command":["disable_event","all"]}\n')
+            command.append(f"--input-ipc-client=fd://{theirs.fileno()}")
+            command.extend(["--", url])
+            self.proc = subprocess.Popen(
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                pass_fds=[theirs.fileno()],
+            )
+            self._lifeline = ours
+        except OSError:
+            ours.close()  # play() finds nothing alive and reports it
+        finally:
+            theirs.close()
 
     def stop(self):
         self._forget_track()
@@ -355,6 +378,11 @@ class Player:
                 proc.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()
+        lifeline = self._lifeline
+        self._lifeline = None
+        if lifeline:
+            lifeline.close()
         if self.sock and os.path.exists(self.sock):
             try:
                 os.remove(self.sock)
@@ -431,11 +459,16 @@ class Player:
     def set_device(self, device, restart=True):
         self.device = _safe_device(device)
         if restart and self.alive() and self.url:
-            paused = self.paused
-            self.play(self.url)
-            if paused and self.alive():
-                self.toggle()
+            self.restart()
         return self.device
+
+    def restart(self):
+        """Play the same stream again, still paused if it was. Returns play()'s message."""
+        paused = self.paused
+        message = self.play(self.url)
+        if paused and not message:
+            self.toggle()
+        return message
 
     def set_balance(self, balance, send=True):
         try:

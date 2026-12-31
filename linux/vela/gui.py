@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
+import tempfile
 import threading
 import time
 
@@ -209,7 +210,10 @@ def main(argv=None):
 
     class ElideLabel(QLabel):
         def __init__(self, text, color, size=15, weight=QFont.Weight.Medium):
-            super().__init__(text)
+            super().__init__()
+            # Names come from strangers. As rich text, Qt would open files they mention.
+            self.setTextFormat(Qt.PlainText)
+            self.setText(text)
             self._color = QColor(color)
             font = QFont(self.font())
             font.setPixelSize(size)
@@ -830,7 +834,9 @@ def main(argv=None):
             index = max(0, min(index, len(rows) - 1))
             self.selected = index
             self.list.setCurrentRow(index)
-            station = rows[index]
+            self._tune(rows[index])
+
+        def _tune(self, station):
             self.current = station
             self.status = "connecting"
             self.error = ""
@@ -866,7 +872,7 @@ def main(argv=None):
                 with self.lock:
                     # Volume, mute, balance or tone may have moved while tuning.
                     self.player.sync()
-                self.status = "playing"
+                self.status = "paused" if self.player.paused else "playing"
                 self.error = ""
                 self.started = time.time()
             self.refresh_stage()
@@ -884,7 +890,7 @@ def main(argv=None):
                 self.refresh_stage()
                 return
             if self.current:
-                self.play_index(self.selected if self.visible() and self.visible()[self.selected]["id"] == self.current["id"] else 0)
+                self._tune(self.current)
             else:
                 self.play_index(self.selected)
 
@@ -948,6 +954,13 @@ def main(argv=None):
             device = self.device_box.currentData()
             if not device or device == self.player.device:
                 return
+            self.player.device = device
+            self._remember_route()
+            if self.status == "connecting" and self.current:
+                self._tune(self.current)
+                return
+            if self.status not in ("playing", "paused") or not self.player.url:
+                return
             self.play_token += 1
             token = self.play_token
 
@@ -955,17 +968,12 @@ def main(argv=None):
                 with self.lock:
                     if self._closing or token != self.play_token:
                         return
-                    self.player.set_device(device)
+                    message = self.player.restart()
                     if self._closing or token != self.play_token:
                         return
-                    self.bridge.played.emit(token, "")
+                    self.bridge.played.emit(token, message or "")
 
-            self.player.device = device
-            self._remember_route()
-            if self.player.url:
-                threading.Thread(target=work, daemon=True).start()
-            else:
-                self._sync_route_label()
+            threading.Thread(target=work, daemon=True).start()
 
         def on_balance(self, value):
             with self._try_lock() as got:
@@ -1045,19 +1053,19 @@ def main(argv=None):
             box.addLayout(buttons)
 
             def submit():
-                stream = url.text().strip()
+                stream = player.safe_url(url.text(), allow_private=True)
                 if not name.text().strip():
                     error.setText("Give it a name.")
                     error.show()
                     return
-                if not stream.startswith(("http://", "https://")):
-                    error.setText("The stream needs an http or https address.")
+                if not stream:
+                    error.setText("Vela cannot play that address. It needs plain http or https, and not this computer.")
                     error.show()
                     return
                 station = {
                     "id": library.new_custom_id(),
                     "name": name.text().strip()[:120],
-                    "streamUrl": stream[:500],
+                    "streamUrl": stream,
                     "homepage": "",
                     "tags": "",
                     "country": place.text().strip()[:60],
@@ -1129,14 +1137,17 @@ def main(argv=None):
             if self._closing:
                 return
             if self.sleep_at and time.time() >= self.sleep_at:
+                rested = False
                 with self._try_lock() as got:
                     if got and self.player.alive() and not self.player.paused:
                         self.player.toggle()
+                        rested = True
                 if got:  # otherwise mpv is busy tuning; try again next tick
                     self.sleep_at = None
                     self.sleep_btn.setText("Sleep")
-                    self.status = "paused"
-                    self.refresh_stage()
+                    if rested:
+                        self.status = "paused"
+                        self.refresh_stage()
             if self.status == "playing":
                 track = None
                 with self._try_lock() as got:
@@ -1246,9 +1257,10 @@ def main(argv=None):
             app.processEvents()
             time.sleep(0.05)
         app.processEvents()
-        path = "/tmp/vela-window.png"
         if argv[-1].endswith(".png"):
             path = argv[-1]
+        else:
+            path = tempfile.mkstemp(prefix="vela-window-", suffix=".png")[1]
         window.grab().save(path)
         print(path)
         retire(window, app)

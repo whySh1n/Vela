@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.parse
 import urllib.request
 
 from player import safe_url
+from text import clean, whole
 
 SERVERS = (
     "https://de1.api.radio-browser.info",
@@ -19,7 +21,7 @@ UA = "Vela/1.0 (linux; quiet radio)"
 def _text(value, limit=160):
     if not isinstance(value, str):
         return ""
-    return value.strip()[:limit]
+    return clean(value).strip()[:limit]
 
 
 def best_url(row):
@@ -47,10 +49,6 @@ def slim(row):
     homepage = safe_url(_text(row.get("homepage"), 200), allow_private=False)
     if not homepage.startswith("https://"):
         homepage = ""
-    try:
-        bitrate = max(0, int(row.get("bitrate") or 0))
-    except (TypeError, ValueError):
-        bitrate = 0
     return {
         "id": station_id,
         "name": name,
@@ -61,7 +59,7 @@ def slim(row):
         "countryCode": _text(row.get("countrycode"), 8).upper(),
         "language": _text(row.get("language"), 40),
         "codec": _text(row.get("codec"), 16).upper(),
-        "bitrate": bitrate,
+        "bitrate": whole(row.get("bitrate")),
         "custom": False,
     }
 
@@ -99,7 +97,7 @@ def search(name="", tag="", country="", limit=40):
             if len(raw) > 2_000_000:
                 continue
             payload = json.loads(raw.decode("utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError, http.client.HTTPException):
             continue
         if not isinstance(payload, list):
             continue

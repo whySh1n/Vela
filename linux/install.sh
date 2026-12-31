@@ -3,6 +3,10 @@
 #   curl -fsSL https://raw.githubusercontent.com/whySh1n/Vela/main/linux/install.sh | sh
 set -eu
 
+# Everything runs from main, called on the last line. A download that stops
+# half way then defines a function and does nothing, and the package manager
+# cannot read the rest of this script as answers to its questions.
+main() {
 if [ "$(id -u)" -eq 0 ]; then
   echo "Run this as your user. Vela will ask for your password."
   exit 1
@@ -18,33 +22,43 @@ case "$PREFIX" in
 esac
 FETCHED=""
 
+not_downloaded() {
+  echo "Vela did not download. Check the network and run the command again."
+  exit 1
+}
+
 cleanup() {
   if [ -n "$FETCHED" ]; then
     rm -rf "$FETCHED"
   fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
-if [ -f "${0:-}" ]; then
+ROOT=""
+# Piped, $0 is just "sh". Only a real install.sh has Vela next to it.
+if [ "$(basename -- "${0:-}")" = install.sh ] && [ -f "$0" ]; then
   ROOT="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 fi
-if [ -z "${ROOT:-}" ] || [ ! -f "$ROOT/vela/__main__.py" ]; then
+if [ -z "$ROOT" ] || [ ! -f "$ROOT/vela/__main__.py" ]; then
   FETCHED="$(mktemp -d)"
   echo "Downloading Vela…"
+  archive="https://github.com/whySh1n/Vela/archive/refs/heads/main.tar.gz"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "https://github.com/whySh1n/Vela/archive/refs/heads/main.tar.gz" | tar -xz -C "$FETCHED"
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$FETCHED/vela.tar.gz" "$archive" || not_downloaded
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO- "https://github.com/whySh1n/Vela/archive/refs/heads/main.tar.gz" | tar -xz -C "$FETCHED"
+    wget -q -O "$FETCHED/vela.tar.gz" "$archive" || not_downloaded
   else
     echo "This installer needs curl. Install curl, then run the command again."
     exit 1
   fi
+  tar -xzf "$FETCHED/vela.tar.gz" -C "$FETCHED" || not_downloaded
   ROOT="$FETCHED/Vela-main/linux"
 fi
 
 if [ ! -f "$ROOT/vela/__main__.py" ]; then
-  echo "Vela did not download. Check the network and run the command again."
-  exit 1
+  not_downloaded
 fi
 
 has_window() {
@@ -95,9 +109,15 @@ if ! command -v mpv >/dev/null 2>&1 || ! has_window; then
   exit 1
 fi
 
+if [ -L "$PREFIX/opt/vela" ]; then
+  echo "$PREFIX/opt/vela is a link. Remove it, then run this command again."
+  exit 1
+fi
 mkdir -p "$PREFIX/opt/vela" "$PREFIX/bin" "$PREFIX/share/applications" \
   "$PREFIX/share/icons/hicolor/scalable/apps"
 
+# Modules an older Vela had must not stay importable next to the new ones.
+rm -f "$PREFIX/opt/vela/"*.py
 cp -a "$ROOT/vela/." "$PREFIX/opt/vela/"
 rm -rf "$PREFIX/opt/vela/__pycache__" "$PREFIX/opt/vela/desk_web"
 cp "$ROOT/share/icons/vela.svg" "$PREFIX/share/icons/hicolor/scalable/apps/vela.svg"
@@ -143,3 +163,6 @@ echo
 echo "Vela is ready."
 echo "Open Vela from your applications."
 echo "A new terminal can also run:  vela"
+}
+
+main "$@"
