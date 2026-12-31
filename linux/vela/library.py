@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
+import time
 import uuid
 
 from player import _safe_device, safe_url
+from text import clean, whole
 
 MAX_STATIONS = 200
+# Two full lists of the longest stations fit well inside this.
+MAX_BYTES = 4_000_000
 EQS = ("flat", "voice", "night", "bass")
 
 
@@ -29,26 +34,26 @@ def path():
 def _station(value):
     if not isinstance(value, dict):
         return None
-    name = str(value.get("name") or "").strip()[:120]
+
+    def field(key, limit):
+        return clean(str(value.get(key) or "")).strip()[:limit]
+
+    name = field("name", 120)
     stream = safe_url(str(value.get("streamUrl") or "").strip(), allow_private=bool(value.get("custom")))
-    station_id = str(value.get("id") or "").strip()[:80]
+    station_id = field("id", 80)
     if not name or not stream or not station_id:
         return None
-    try:
-        bitrate = max(0, int(value.get("bitrate") or 0))
-    except (TypeError, ValueError):
-        bitrate = 0
     return {
         "id": station_id,
         "name": name,
         "streamUrl": stream,
         "homepage": safe_url(str(value.get("homepage") or ""), allow_private=False)[:200],
-        "tags": str(value.get("tags") or "")[:180],
-        "country": str(value.get("country") or "")[:60],
-        "countryCode": str(value.get("countryCode") or "")[:8],
-        "language": str(value.get("language") or "")[:40],
-        "codec": str(value.get("codec") or "")[:16],
-        "bitrate": bitrate,
+        "tags": field("tags", 180),
+        "country": field("country", 60),
+        "countryCode": field("countryCode", 8),
+        "language": field("language", 40),
+        "codec": field("codec", 16),
+        "bitrate": whole(value.get("bitrate")),
         "custom": bool(value.get("custom")),
     }
 
@@ -60,6 +65,8 @@ def _route(value):
         balance = float(raw.get("balance") or 0)
     except (TypeError, ValueError):
         balance = 0.0
+    if not math.isfinite(balance):
+        balance = 0.0
     eq = str(raw.get("eq") or "flat")
     if eq not in EQS:
         eq = "flat"
@@ -70,70 +77,69 @@ def empty():
     return {"favorites": [], "custom": [], "volume": 82, "route": _route(None)}
 
 
+def _stations(value, custom=False):
+    stations = []
+    for item in value if isinstance(value, list) else []:
+        station = _station({**item, "custom": True} if custom and isinstance(item, dict) else item)
+        if station:
+            stations.append(station)
+    return stations[:MAX_STATIONS]
+
+
+def _volume(value):
+    try:
+        return max(0, min(100, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 82
+
+
+def _set_aside(target):
+    """Keep a file Vela cannot read. The next save would otherwise replace it."""
+    try:
+        os.replace(target, f"{target}.damaged-{time.time_ns()}")
+    except OSError:
+        pass
+
+
 def load():
+    target = path()
     try:
-        if os.path.getsize(path()) > 512_000:
-            return empty()
-        with open(path(), encoding="utf-8") as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
+        with open(target, "rb") as handle:
+            data = handle.read(MAX_BYTES + 1)
+    except OSError:
         return empty()
+    try:
+        raw = json.loads(data.decode("utf-8")) if len(data) <= MAX_BYTES else None
+    except (ValueError, RecursionError):
+        raw = None
     if not isinstance(raw, dict):
+        _set_aside(target)
         return empty()
-    favorites = []
-    custom = []
-    for item in raw.get("favorites") or []:
-        station = _station(item)
-        if station:
-            favorites.append(station)
-    for item in raw.get("custom") or []:
-        station = _station(item)
-        if station:
-            station["custom"] = True
-            custom.append(station)
-    try:
-        volume = int(raw.get("volume", 82))
-    except (TypeError, ValueError):
-        volume = 82
     return {
-        "favorites": favorites[:MAX_STATIONS],
-        "custom": custom[:MAX_STATIONS],
-        "volume": max(0, min(100, volume)),
+        "favorites": _stations(raw.get("favorites")),
+        "custom": _stations(raw.get("custom"), custom=True),
+        "volume": _volume(raw.get("volume", 82)),
         "route": _route(raw.get("route")),
     }
 
 
 def save(library):
-    favorites = []
-    for item in library.get("favorites") or []:
-        station = _station(item)
-        if station:
-            favorites.append(station)
-    custom = []
-    for item in library.get("custom") or []:
-        station = _station(item)
-        if station:
-            station["custom"] = True
-            custom.append(station)
-    try:
-        volume = int(library.get("volume", 82))
-    except (TypeError, ValueError):
-        volume = 82
-    current = load()
-    route = _route(library["route"]) if isinstance(library, dict) and "route" in library else current["route"]
+    route = library["route"] if "route" in library else load()["route"]
     payload = {
-        "favorites": favorites[:MAX_STATIONS],
-        "custom": custom[:MAX_STATIONS],
-        "volume": max(0, min(100, volume)),
-        "route": route,
+        "favorites": _stations(library.get("favorites")),
+        "custom": _stations(library.get("custom"), custom=True),
+        "volume": _volume(library.get("volume", 82)),
+        "route": _route(route),
     }
     target = path()
     folder = os.path.dirname(target)
     fd, temporary = tempfile.mkstemp(prefix="library.", dir=folder)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
+            json.dump(payload, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temporary, target)
         os.chmod(target, 0o600)
     finally:
