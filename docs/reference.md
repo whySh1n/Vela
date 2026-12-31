@@ -22,6 +22,7 @@ Vela is a Linux application. The window is Qt (PySide6). The terminal is curses.
 | `linux/vela/player.py` | mpv, its IPC socket, devices, balance, tone |
 | `linux/vela/radio.py` | Radio Browser search |
 | `linux/vela/library.py` | `~/.config/vela/library.json` |
+| `linux/vela/text.py` | Cleans names and song titles before they are stored or shown |
 | `packaging/arch/PKGBUILD` | The Arch package. Installs to `/usr/lib/vela` and `/usr/bin/vela`. `build-local.sh` next to it builds from the checkout instead of the release tag. |
 | `linux/make_zip.py` | Rebuilds `public/vela-linux.zip`, the download on the web page. `linux/zip_test.py` fails when it is stale. |
 | `linux/install.sh` | One command. Installs mpv and PySide6, then copies Vela to `~/.local` and adds that `bin` to the shell path. |
@@ -40,9 +41,11 @@ The stream address prefers `https://`. An `http://` address is kept when that is
 
 ## Playback
 
-One mpv process, started without mpv's own config or scripts. The address has to be plain `http://` or `https://`. Directory stations cannot point at your own machine or a private network. A stream you add yourself may use an address on your network, but still not a file, a password in the URL, or localhost. mpv is limited to those web protocols.
+One mpv process, started without mpv's own config or scripts. The address has to be plain `http://` or `https://`. A directory station's address cannot name your own machine or a private network. A stream you add yourself may use an address on your network, but still not a file, a password in the URL, or localhost. mpv is limited to those web protocols, runs without scripts or yt-dlp, and checks TLS certificates.
 
-The control socket lives in your runtime directory, not in a shared temp folder. Pause, volume, mute, and the audio filters go through that socket. Changing the output device restarts mpv so the new sink is used from the first sample.
+That check covers the address the directory lists. A station's server can still redirect mpv, or send a playlist, or use a host name, that leads to an address on your network. mpv would request it and try to play it, as a web browser would. It cannot open files that way.
+
+The control socket lives in your runtime directory, not in a shared temp folder. mpv also holds a private connection to Vela and quits when it closes, so the radio stops even if Vela is killed. Pause, volume, mute, and the audio filters go through that socket. Changing the output device restarts mpv so the new sink is used from the first sample.
 
 The window does not route audio through Qt. Qt draws the controls. mpv owns the sound.
 
@@ -60,13 +63,24 @@ Tone and balance need an mpv build with those ffmpeg filters. If a tone will not
 
 ## Library
 
-Saved stations and custom streams, up to 200 each. A custom stream must be `http://` or `https://`. The library file is private to your user and replaced atomically. The window and the terminal share it, including when both are used at different times. They do not sync while both are open. The installer refuses to run as root.
+Saved stations and custom streams, up to 200 each. A custom stream must be `http://` or `https://`. The library file is private to your user and replaced atomically. If Vela cannot read it, it is renamed to `library.json.damaged-…` next to it and Vela starts with an empty library. The window and the terminal share it, including when both are used at different times. They do not sync while both are open. The installer refuses to run as root.
+
+The installer always installs the newest code on the `main` branch over https. It does not check a signature or a checksum. The Arch package builds from a release with a pinned checksum.
 
 ## Keys
 
 The window ignores letter keys while a text field is focused, except Escape, which leaves the field.
 
 The terminal reads a line for `/`, `:place`, `:tag`, and `:add`.
+
+## Tests
+
+```sh
+cd linux && python3 -m unittest discover -p '*_test.py'
+npm test && npm run lint && npm run typecheck && npm run build
+```
+
+After a change in `linux/`, run `python3 linux/make_zip.py`.
 
 ## Install packages
 
