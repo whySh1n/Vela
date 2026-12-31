@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -90,7 +90,11 @@ test("only a divergence warns the smoke verdict", () => {
   }
 });
 
-test("the build side resolves the template's shipped app-env", () => {
+// The platform's own notes and settings live in .grok/, which git ignores. A
+// clone does not have them, so checks about their contents only run where they are.
+const noAppEnv = !existsSync(join(projectRoot(), ".grok/app-env.json")) && "no .grok/ in this checkout";
+
+test("the build side resolves the template's shipped app-env", { skip: noAppEnv }, () => {
   assert.equal(buildAuthEnabled(projectRoot(), {}), false);
   assert.equal(buildAuthEnabled(projectRoot(), { VITE_AUTH_ENABLED: "true" }), true);
 });

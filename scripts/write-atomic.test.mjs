@@ -164,7 +164,11 @@ test("cli: relative paths follow the script's root, not the caller's cwd", () =>
   assert.equal(existsSync(join(root, "public/og.jpg")), false);
 });
 
-test("every hand-over the og skill prints is one this script accepts", () => {
+// The platform's own notes and settings live in .grok/, which git ignores. A
+// clone does not have them, so checks about their contents only run where they are.
+const noSkill = !existsSync(join(TEMPLATE_ROOT, ".grok/skills/og")) && "no .grok/ in this checkout";
+
+test("every hand-over the og skill prints is one this script accepts", { skip: noSkill }, () => {
   // The card and banner recipes live in the skill's references/, not SKILL.md.
   const skillDir = join(TEMPLATE_ROOT, ".grok/skills/og");
   const docs = [
