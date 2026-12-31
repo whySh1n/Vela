@@ -10,6 +10,7 @@ import time
 import library
 import player
 import radio
+from text import clean
 
 SCOPES = ("dial", "saved", "mine")
 GENRES = (
@@ -29,7 +30,7 @@ SLEEP_STEPS = (0, 15, 30, 45, 60, 90)
 
 
 def clip(text, width):
-    text = str(text).replace("\n", " ")
+    text = clean(str(text))
     if width <= 0:
         return ""
     if len(text) <= width:
@@ -74,6 +75,8 @@ class App:
         self.started = None
         self.sleep_at = None
         self.row_origin = 4
+        self.row_start = 0
+        self.row_count = 0
         self.searching = False
         self._search_token = 0
         self._found = queue.SimpleQueue()
@@ -218,6 +221,10 @@ class App:
         self.clamp()
 
     def add_custom(self, name, url):
+        url = player.safe_url(url, allow_private=True)
+        if not url:
+            self.error = "Vela cannot play that address. It needs plain http or https, and not this computer."
+            return
         station = {
             "id": library.new_custom_id(),
             "name": name[:120] or "My stream",
@@ -379,6 +386,8 @@ def draw(stdscr, app: App):
         start = 0
         if app.selected >= window:
             start = app.selected - window + 1
+        app.row_start = start
+        app.row_count = window
         for offset in range(window):
             index = start + offset
             if index >= len(rows):
@@ -559,10 +568,9 @@ def handle(stdscr, app: App, key):
         except curses.error:
             return
         rows = app.visible()
-        index = y - app.row_origin
-        # Mouse index is only right when the list is not scrolled. Close enough
-        # for a click near the top of a short list; keyboard stays exact.
-        if 0 <= index < len(rows) and app.selected < (curses.LINES - 10):
+        offset = y - app.row_origin
+        index = app.row_start + offset
+        if 0 <= offset < app.row_count and index < len(rows):
             app.play_index(index)
 
 

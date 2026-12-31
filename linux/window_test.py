@@ -150,6 +150,34 @@ CHILD = textwrap.dedent(
             window.on_played(window.play_token, "")
             results["synced"] = synced
 
+            # Space on a station that went off air tunes it again, not the first row.
+            tuned = []
+            original_tune = window._tune
+            window._tune = lambda station: tuned.append(station["id"])
+            window.current = dict(STATIONS[0], id="elsewhere")
+            window.status = "error"
+            window.toggle()
+            # Changing the output while tuning starts that station over.
+            window.status = "connecting"
+            window.device_box.addItem("Other", "alsa/other")
+            window.device_box.setCurrentIndex(window.device_box.count() - 1)
+            results["tuned"] = tuned
+            window._tune = original_tune
+
+            # A sleep timer that ends in silence does not claim a pause.
+            window.status = "idle"
+            window.sleep_at = time.time() - 1
+            window.tick()
+            results["status_after_idle_sleep"] = window.status
+
+            # A name is text. Read as markup, Qt would open the file and wait on it.
+            pipe = os.path.join(os.environ["XDG_CONFIG_HOME"], "pipe")
+            os.mkfifo(pipe)
+            window.current = dict(STATIONS[0], name="<img src='%s'>" % pipe)
+            window.refresh_stage()
+            settle(app, 0.05)
+            results["title_format"] = window.title.textFormat() == Qt.PlainText
+
             # Sliders write the library once they settle, and closing flushes.
             settle(app, 0.6)
             saves = []
@@ -241,6 +269,15 @@ class WindowTest(unittest.TestCase):
     def test_sliders_write_the_library_once_they_settle(self):
         self.assertEqual(self.results["saves_while_dragging"], 0)
         self.assertEqual(self.results["saves_after_settle"], [69])
+
+    def test_space_and_output_retune_the_current_station(self):
+        self.assertEqual(self.results["tuned"], ["elsewhere", "elsewhere"])
+
+    def test_sleep_ending_in_silence_is_not_a_pause(self):
+        self.assertEqual(self.results["status_after_idle_sleep"], "idle")
+
+    def test_station_names_are_never_markup(self):
+        self.assertTrue(self.results["title_format"])
 
     def test_starting_a_station_cancels_one_still_tuning(self):
         self.assertEqual(self.results["cancels_after_click"], 1)

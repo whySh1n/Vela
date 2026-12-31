@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "vela"))
 import player
 
 
+def gone(pid, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                return True
+        except OSError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
 class PlayerOptionsTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("mpv"), "mpv is not installed")
     def test_mpv_accepts_playback_options(self):
@@ -26,8 +39,10 @@ class PlayerOptionsTest(unittest.TestCase):
             socket_path = str(Path(folder) / "player.sock")
             with patch.object(player, "_runtime_socket", return_value=socket_path):
                 with patch.object(player.subprocess, "Popen") as popen:
-                    player.Player()._start("https://example.invalid/stream")
+                    radio = player.Player()
+                    radio._start("https://example.invalid/stream")
                     command = popen.call_args.args[0]
+                    radio._lifeline.close()
 
         self.assertEqual(command[-2:], ["--", "https://example.invalid/stream"])
         result = subprocess.run(
@@ -38,6 +53,43 @@ class PlayerOptionsTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        # Each of these keeps a hostile stream away from scripts, files or a
+        # forged certificate. The yt-dlp hook was CVE-2026-123095.
+        for flag in ("--no-config", "--ytdl=no", "--load-scripts=no", "--load-unsafe-playlists=no", "--tls-verify=yes"):
+            self.assertIn(flag, command)
+
+    @unittest.skipUnless(shutil.which("mpv"), "mpv is not installed")
+    def test_mpv_does_not_outlive_a_killed_vela(self):
+        child = textwrap.dedent(
+            """
+            import sys, time
+            sys.path.insert(0, sys.argv[1])
+            import player
+            player._runtime_socket = lambda: sys.argv[2]
+            radio = player.Player()
+            radio._start(sys.argv[3])
+            print(radio.proc.pid, flush=True)
+            time.sleep(60)
+            """
+        )
+        with tempfile.TemporaryDirectory() as folder, socket.create_server(("127.0.0.1", 0)) as silent:
+            # Accepts and never answers, so mpv stays connecting.
+            url = f"http://127.0.0.1:{silent.getsockname()[1]}/"
+            vela = subprocess.Popen(
+                [sys.executable, "-c", child, str(Path(player.__file__).parent), f"{folder}/s", url],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            with vela.stdout:
+                mpv = int(vela.stdout.readline())
+            silent.settimeout(5)
+            connection, _ = silent.accept()
+            vela.kill()
+            vela.wait()
+            try:
+                self.assertTrue(gone(mpv, 5), "mpv is still running")
+            finally:
+                connection.close()
 
 
 # Stands in for mpv. FAKE_MPV_HTTPS / FAKE_MPV_HTTP pick what each scheme
@@ -165,6 +217,15 @@ class PlayFallbackTest(unittest.TestCase):
         os.environ["FAKE_MPV_HTTPS"] = ""
         self.assertIsNone(self.player.play("https://radio.example.com/other"))
         self.assertEqual(self.player.url, "https://radio.example.com/other")
+
+    def test_restart_stays_paused_and_reports_failure(self):
+        self.assertIsNone(self.player.play("https://radio.example.com/live"))
+        self.player.toggle()
+        self.assertIsNone(self.player.restart())
+        self.assertTrue(self.player.paused)
+        os.environ["FAKE_MPV_HTTPS"] = "exit"
+        self.assertEqual(self.player.restart(), "This station did not answer.")
+        self.assertFalse(self.player.paused)
 
     def test_ipc_skips_events_to_find_its_reply(self):
         os.environ["FAKE_MPV_HTTPS"] = "serve"

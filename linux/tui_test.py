@@ -143,6 +143,28 @@ class CustomStreamTest(TuiCase):
         self.assertTrue(all(item.startswith("custom:") for item in ids))
 
 
+class ScreenTest(TuiCase):
+    def test_a_click_in_a_scrolled_list_plays_the_row_under_it(self):
+        app = tui.App()
+        app.stations = [station(i) for i in range(40)]
+        app.selected, app.row_start, app.row_count = 30, 20, 11
+        played = []
+        app.play_index = played.append
+        for y in (app.row_origin + 3, app.row_origin + 11):
+            with patch.object(tui.curses, "getmouse", return_value=(0, 5, y, 0, 0)):
+                tui.handle(None, app, tui.curses.KEY_MOUSE)
+        self.assertEqual(played, [23])
+
+    def test_nothing_drawn_carries_a_control_character(self):
+        self.assertEqual(tui.clip("a\x00b\x9b2J\nc", 20), "a b 2J c")
+
+    def test_an_address_vela_cannot_play_is_not_added(self):
+        app = tui.App()
+        app.add_custom("Mine", "http://localhost:8000/live")
+        self.assertEqual(app.lib["custom"], [])
+        self.assertIn("cannot play", app.error)
+
+
 class FakeTuner:
     """Stands in for Player.play/cancel: each play waits until released or cancelled."""
 

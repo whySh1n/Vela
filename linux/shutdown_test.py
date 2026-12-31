@@ -109,7 +109,8 @@ CHILD = textwrap.dedent(
 
                 window.lock = GateLock()
                 window.player.url = "https://example.com/s.mp3"
-                window.player.set_device = lambda _device: device_thread.__setitem__(0, threading.current_thread())
+                window.status = "playing"
+                window.player.restart = lambda: device_thread.__setitem__(0, threading.current_thread())
                 window.device_box.addItem("Test device", "test-device")
                 window.device_box.setCurrentIndex(window.device_box.count() - 1)
 

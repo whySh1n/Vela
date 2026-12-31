@@ -249,6 +249,7 @@ class Player:
         self.eq = route.get("eq") if route.get("eq") in EQS else "flat"
         self.sock = _runtime_socket()
         self.proc = None
+        self._lifeline = None
         self.url = ""
         self._request = 0
         self._play_gen = 0
@@ -298,6 +299,7 @@ class Player:
         if not self.available():
             return "mpv is not installed. The installer adds it on Arch and Debian."
         self.allow_private = bool(allow_private)
+        self.paused = False
         urls = [checked]
         if checked.startswith("http://"):
             upgraded = safe_url("https://" + checked[len("http://") :], allow_private=allow_private)
@@ -312,7 +314,6 @@ class Player:
             wait = self.UPGRADE_WAIT if position < len(urls) - 1 else self.PLAY_WAIT
             if self._ready(wait, gen):
                 self.url = candidate
-                self.paused = False
                 return None
         self.stop()
         self.url = ""
@@ -338,6 +339,7 @@ class Player:
             "--ytdl=no",
             "--load-unsafe-playlists=no",
             "--network-timeout=12",
+            "--tls-verify=yes",
             "--demuxer-lavf-o-append=protocol_whitelist=http,https,tcp,tls,crypto,hls",
             f"--volume={0 if self.muted else self.volume}",
             f"--input-ipc-server={self.sock}",
@@ -347,12 +349,24 @@ class Player:
         filt = _filter(self.balance, self.eq)
         if filt:
             command.append(f"--af={filt}")
-        command.extend(["--", url])
-        self.proc = subprocess.Popen(
-            command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        # mpv quits when this connection closes, which the kernel does however
+        # Vela ends. Without it a killed Vela leaves the radio playing.
+        ours, theirs = socket.socketpair()
+        try:
+            ours.sendall(b'{"command":["disable_event","all"]}\n')
+            command.append(f"--input-ipc-client=fd://{theirs.fileno()}")
+            command.extend(["--", url])
+            self.proc = subprocess.Popen(
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                pass_fds=[theirs.fileno()],
+            )
+            self._lifeline = ours
+        except OSError:
+            ours.close()  # play() finds nothing alive and reports it
+        finally:
+            theirs.close()
 
     def stop(self):
         self._forget_track()
@@ -364,6 +378,11 @@ class Player:
                 proc.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()
+        lifeline = self._lifeline
+        self._lifeline = None
+        if lifeline:
+            lifeline.close()
         if self.sock and os.path.exists(self.sock):
             try:
                 os.remove(self.sock)
@@ -440,11 +459,16 @@ class Player:
     def set_device(self, device, restart=True):
         self.device = _safe_device(device)
         if restart and self.alive() and self.url:
-            paused = self.paused
-            self.play(self.url)
-            if paused and self.alive():
-                self.toggle()
+            self.restart()
         return self.device
+
+    def restart(self):
+        """Play the same stream again, still paused if it was. Returns play()'s message."""
+        paused = self.paused
+        message = self.play(self.url)
+        if paused and not message:
+            self.toggle()
+        return message
 
     def set_balance(self, balance, send=True):
         try:
