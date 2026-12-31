@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -12,10 +13,14 @@ import subprocess
 import time
 from urllib.parse import urlsplit
 
+from text import clean, has_control
+
 EQS = ("flat", "voice", "night", "bass")
 CANCELLED = "Tuning stopped."
 _DEVICE = re.compile(r"^[A-Za-z0-9_.:/=+-]+$")
 _HOSTNAME = re.compile(r"^[a-z0-9_.-]+$")
+# Names that only mean something on the network you are on.
+_LOCAL_NAMES = (".local", ".localdomain", ".lan", ".internal", ".home.arpa")
 _HELP = re.compile(r"^\s*'([^']+)'\s+\((.*)\)\s*$")
 
 
@@ -26,7 +31,7 @@ def safe_url(url, allow_private=False):
     url = url.strip()
     if not url or len(url) > 500:
         return ""
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+    if has_control(url):
         return ""
     try:
         parts = urlsplit(url)
@@ -56,6 +61,8 @@ def safe_url(url, allow_private=False):
             address = ipaddress.IPv4Address(socket.inet_aton(name))
         except OSError:
             address = None
+        if address is None and not allow_private and ("." not in name or name.endswith(_LOCAL_NAMES)):
+            return ""
     if address is not None and address.version == 6 and address.ipv4_mapped:
         address = address.ipv4_mapped
     if address is not None:
@@ -65,7 +72,7 @@ def safe_url(url, allow_private=False):
             or address.is_multicast
             or address.is_reserved
             or address.is_unspecified
-            or (address.is_private and not allow_private)
+            or (not address.is_global and not allow_private)
         ):
             return ""
     return url
@@ -119,7 +126,7 @@ _CODECS = {"mp3", "aac", "opus", "flac", "vorbis", "ogg", "mpeg", "mp2"}
 def _clean_tag(value):
     if not isinstance(value, str):
         return ""
-    text = " ".join(value.replace("\x00", " ").split())
+    text = " ".join(clean(value).split())
     if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
         text = text[1:-1].strip()
     text = text.strip(" -–—|")
@@ -236,6 +243,8 @@ class Player:
         try:
             self.balance = max(-1.0, min(1.0, float(route.get("balance") or 0)))
         except (TypeError, ValueError):
+            self.balance = 0.0
+        if not math.isfinite(self.balance):
             self.balance = 0.0
         self.eq = route.get("eq") if route.get("eq") in EQS else "flat"
         self.sock = _runtime_socket()

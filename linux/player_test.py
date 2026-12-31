@@ -201,6 +201,17 @@ class SafeUrlTest(unittest.TestCase):
                 self.assertEqual(player.safe_url(url), "")
                 self.assertEqual(player.safe_url(url, allow_private=True), url)
 
+    def test_shared_and_local_only_names_need_your_own_stream(self):
+        for url in ("http://100.64.0.5/live", "http://router/live", "http://nas.local/live", "http://box.home.arpa./live"):
+            with self.subTest(url=url):
+                self.assertEqual(player.safe_url(url), "")
+                self.assertEqual(player.safe_url(url, allow_private=True), url)
+
+    def test_characters_that_cannot_be_an_argument_are_refused(self):
+        for url in ("https://example.com/\ud800", "https://example.com/\x9b", "https://example.com/a\nb"):
+            with self.subTest(url=ascii(url)):
+                self.assertEqual(player.safe_url(url, allow_private=True), "")
+
     def test_odd_hostnames_and_other_schemes_are_refused(self):
         for url in ("http://ex ample.com/", "http://user:pw@example.com/", "file:///etc/passwd", "rtmp://example.com/"):
             with self.subTest(url=url):
@@ -220,6 +231,9 @@ class SafeUrlTest(unittest.TestCase):
 
 
 class TrackParseTest(unittest.TestCase):
+    def test_a_stream_cannot_send_terminal_controls(self):
+        self.assertEqual(player.parse_track({"icy-title": "A\x1b]0;x\x07 - B\x9b2J"}), ("A ]0;x", "B 2J"))
+
     def test_icy_title_splits_artist_and_song(self):
         self.assertEqual(player.parse_track({"icy-title": "Miles Davis - So What"}), ("Miles Davis", "So What"))
 
